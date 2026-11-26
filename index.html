@@ -42,7 +42,7 @@ input[type=range]{flex:1;accent-color:var(--y);height:28px}
 .seg button{background:none;border:0;color:#fff;font:inherit;font-size:13px;padding:7px 10px;border-radius:8px}
 .seg button.on{background:#3a3a3c}
 .shoot{justify-content:space-between}
-#shutter{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:transparent;padding:4px;flex:none}
+#shutter{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:transparent;padding:4px;flex:none;display:block;cursor:pointer}
 #shutter i{display:block;width:100%;height:100%;border-radius:50%;background:#fff;transition:background .15s,transform .1s}
 #shutter:active i{transform:scale(.9)}
 #shutter.ok{border-color:var(--y)}#shutter.ok i{background:var(--y)}
@@ -79,7 +79,7 @@ input[type=range]{flex:1;accent-color:var(--y);height:28px}
         <ol>
           <li>Load his photo, or let him frame the shot on your phone and tap <b>Set as his</b>.</li>
           <li>Move until the floating cross lands on the center cross.</li>
-          <li>When it turns yellow, shoot.</li>
+          <li>When it turns yellow, tap the shutter: the real iPhone camera opens, so shoot right away without moving.</li>
         </ol>
         <button class="big alt" id="introLoad">Choose his photo</button>
         <button class="big" id="startBtn">Start camera</button>
@@ -98,12 +98,13 @@ input[type=range]{flex:1;accent-color:var(--y);height:28px}
     </div>
     <div class="row shoot">
       <div class="side"><button class="pill" id="setRef">Set as his</button><span>he frames it</span></div>
-      <button id="shutter" aria-label="Take photo"><i></i></button>
+      <label id="shutter" for="native" aria-label="Take photo with the iPhone camera"><i></i></label>
       <div class="side"><button class="pill" id="autoBtn">Auto</button><span>shoot on match</span></div>
     </div>
   </footer>
 </div>
 <input type="file" id="file" accept="image/*" hidden>
+<input type="file" id="native" accept="image/*" capture="environment" hidden>
 <div id="sheet">
   <div class="imgbox"><img id="shot" alt="Your photo"><span class="tag" id="tag">Yours</span></div>
   <div class="acts">
@@ -199,7 +200,7 @@ async function start(){
     try{audioCtx=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}
     const st=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}});
     video.srcObject=st;await video.play();
-    $('intro').style.display='none';running=true;requestAnimationFrame(loop);
+    $('intro').style.display='none';if(!running){running=true;requestAnimationFrame(loop)}
   }catch(e){
     $('err').textContent=!window.isSecureContext?'The camera only works when this page is opened from an https:// link.'
       :e.name==='NotAllowedError'?'Camera access was blocked. Allow it in Settings → Safari → Camera, then reload.'
@@ -220,15 +221,14 @@ addEventListener('devicemotion',e=>{
 
 // ---------- matching ----------
 const vmid=document.createElement('canvas'),vctx=vmid.getContext('2d',{willReadFrequently:true});
-function analyze(){
-  const vw=video.videoWidth,vh=video.videoHeight;if(!vw||!variants.length)return;
+function measure(src,vw,vh){
   let sw,sh;if(vw/vh>aspect){sh=vh;sw=vh*aspect}else{sw=vw;sh=vw/aspect}
-  vmid.width=AW*4;vmid.height=AH*4;vctx.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,vmid.width,vmid.height);
+  vmid.width=AW*4;vmid.height=AH*4;vctx.drawImage(src,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,vmid.width,vmid.height);
   sctx.drawImage(vmid,0,0,AW,AH);
   const L=grad(sctx.getImageData(0,0,AW,AH).data,AW,AH);
   let sL=0,sLL=0,n=0;
   for(let y=M;y<AH-M;y++)for(let x=M;x<AW-M;x++){const v=L[y*AW+x];sL+=v;sLL+=v*v;n++}
-  const vL=sLL-sL*sL/n;if(vL<1e-3){match=null;return}
+  const vL=sLL-sL*sL/n;if(vL<1e-3)return null;
   const score=(G,dx,dy)=>{
     let sR=0,sRR=0,sLR=0;
     for(let y=M;y<AH-M;y++){const ro=y*AW,rr=(y-dy)*AW-dx;for(let x=M;x<AW-M;x++){const a=L[ro+x],b=G[rr+x];sR+=b;sRR+=b*b;sLR+=a*b}}
@@ -238,10 +238,15 @@ function analyze(){
   for(const v of variants)for(let dy=-R+1;dy<=R-1;dy+=2)for(let dx=-R+1;dx<=R-1;dx+=2){const c=score(v.g,dx,dy);if(c>best.c)best={c,v,dx,dy}}
   const b0=best;
   for(let dy=b0.dy-1;dy<=b0.dy+1;dy++)for(let dx=b0.dx-1;dx<=b0.dx+1;dx++){if(Math.abs(dx)>R||Math.abs(dy)>R)continue;const c=score(b0.v.g,dx,dy);if(c>best.c)best={c,v:b0.v,dx,dy}}
-  match={dx:best.dx/AW,dy:best.dy/AH,a:best.v.a,s:best.v.s,ncc:best.c,px:Math.max(Math.abs(best.dx),Math.abs(best.dy))};
+  return {dx:best.dx/AW,dy:best.dy/AH,a:best.v.a,s:best.v.s,ncc:best.c,px:Math.max(Math.abs(best.dx),Math.abs(best.dy))};
+}
+const isGood=m=>m&&m.ncc>.28&&m.px<=1&&m.a===0&&m.s===1;
+function analyze(){
+  const vw=video.videoWidth,vh=video.videoHeight;if(!vw||!variants.length)return;
+  match=measure(video,vw,vh);if(!match)return;
   const k=sm.init?.45:1;sm.init=true;
   sm.dx+=(match.dx-sm.dx)*k;sm.dy+=(match.dy-sm.dy)*k;sm.a+=(match.a-sm.a)*k;sm.s+=(match.s-sm.s)*k;sm.ncc+=(match.ncc-sm.ncc)*k;
-  const good=match.ncc>.28&&match.px<=1&&match.a===0&&match.s===1;
+  const good=isGood(match);
   lockCount=good?lockCount+1:0;
   const was=locked;locked=lockCount>=2;
   if(locked&&!was){beep();if(navigator.vibrate)navigator.vibrate(30);if(auto){clearTimeout(autoTimer);autoTimer=setTimeout(()=>{if(locked)capture()},450)}}
@@ -253,11 +258,13 @@ function hintText(){
   if(!refImg)return['Load his photo to start matching',false];
   if(!match||sm.ncc<.18)return['Get roughly into his framing',false];
   if(locked)return['Perfect, shoot!',true];
+  return describe(match);
+}
+function describe(match){
   const t=[];
   if(match.a>0)t.push('Rotate ↻');else if(match.a<0)t.push('Rotate ↺');
   if(match.s>1)t.push('Step back');else if(match.s<1)t.push('Step closer');
-  const ax=Math.abs(match.dx)*AW,ay=Math.abs(match.dy)*AH;
-  if(ax>1||ay>1){if(ax>=ay)t.push(match.dx>0?'Aim right →':'← Aim left');else t.push(match.dy>0?'Aim down ↓':'Aim up ↑')}
+  if(match.px>1){if(Math.abs(match.dx)>=Math.abs(match.dy))t.push(match.dx>0?'Aim right →':'← Aim left');else t.push(match.dy>0?'Aim down ↓':'Aim up ↑')}
   return[t.slice(0,2).join(' · ')||'Almost… hold still',false];
 }
 
@@ -307,17 +314,34 @@ function grabCanvas(){
 function flash(){const f=$('flash');f.style.transition='none';f.style.opacity=.8;requestAnimationFrame(()=>{f.style.transition='opacity .3s';f.style.opacity=0})}
 function capture(){
   if(!running||!video.videoWidth)return;flash();
-  grabCanvas().toBlob(b=>{lastBlob=b;$('shot').src=URL.createObjectURL(b);$('tag').textContent='Yours';$('cmpBtn').style.display=refImg?'':'none';$('sheet').classList.add('show')},'image/jpeg',.95);
+  grabCanvas().toBlob(b=>{lastBlob=b;lastFile=null;$('shot').src=URL.createObjectURL(b);$('tag').textContent='Yours';$('cmpBtn').style.display=refImg?'':'none';$('sheet').classList.add('show')},'image/jpeg',.95);
 }
-$('shutter').onclick=capture;
+let lastFile=null;
+$('native').onchange=e=>{
+  const f=e.target.files[0];e.target.value='';resume();if(!f)return;
+  lastFile=f;lastBlob=f;const url=URL.createObjectURL(f);
+  const im=new Image();im.onload=()=>{
+    let tag='Full-quality photo';
+    if(refImg&&variants.length){const m=measure(im,im.naturalWidth,im.naturalHeight);
+      if(!m||m.ncc<.18)tag='Doesn\u2019t look like his framing';
+      else if(isGood(m))tag='\u2713 Matches his framing';
+      else tag='Close \u2014 next time: '+describe(m)[0];}
+    $('shot').src=url;$('tag').textContent=tag;$('cmpBtn').style.display=refImg?'':'none';$('sheet').classList.add('show');
+  };im.src=url;
+};
+function resume(){
+  const t=video.srcObject&&video.srcObject.getVideoTracks()[0];
+  if(running&&(!t||t.readyState==='ended'))start();else if(running)video.play().catch(()=>{});
+}
+addEventListener('focus',resume);document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume()});
 $('setRef').onclick=()=>{if(!running)return toast('Start the camera first');flash();setRef(grabCanvas().toDataURL('image/jpeg',.9),true);toast('Saved as his framing')};
 $('retake').onclick=()=>$('sheet').classList.remove('show');
 const cmp=$('cmpBtn'),shot=$('shot');let mine='';
-cmp.onpointerdown=()=>{mine=shot.src;shot.src=refURL;$('tag').textContent='His'};
-const back=()=>{if(mine){shot.src=mine;mine='';$('tag').textContent='Yours'}};
+let mineTag='';cmp.onpointerdown=()=>{mine=shot.src;mineTag=$('tag').textContent;shot.src=refURL;$('tag').textContent='His'};
+const back=()=>{if(mine){shot.src=mine;mine='';$('tag').textContent=mineTag}};
 cmp.onpointerup=back;cmp.onpointerleave=back;cmp.onpointercancel=back;
 $('saveBtn').onclick=async()=>{
-  if(!lastBlob)return;const file=new File([lastBlob],'ghostframe-'+Date.now()+'.jpg',{type:'image/jpeg'});
+  if(!lastBlob)return;const file=lastFile&&lastBlob===lastFile?lastFile:new File([lastBlob],'ghostframe-'+Date.now()+'.jpg',{type:'image/jpeg'});
   if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file]})}catch(e){}return}
   const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;document.body.appendChild(a);a.click();a.remove();
 };
@@ -328,7 +352,7 @@ $('mode').onclick=e=>{const m=e.target.dataset.m;if(!m)return;mode=m;for(const b
   ghost.style.display=m==='photo'?'':'none';edges.style.display=m==='edges'?'block':'none'};
 $('levelBtn').onclick=e=>{showLevel=!showLevel;e.target.classList.toggle('on',showLevel)};
 $('gridBtn').onclick=e=>{showGrid=!showGrid;e.target.classList.toggle('on',showGrid)};
-$('autoBtn').onclick=e=>{auto=!auto;e.target.classList.toggle('on',auto);toast(auto?'Will shoot automatically on a match':'Auto shoot off')};
+$('autoBtn').onclick=e=>{auto=!auto;e.target.classList.toggle('on',auto);toast(auto?'Auto: quick shot on a match (shutter = full quality)':'Auto shoot off')};
 layout();
 }
 </script>
